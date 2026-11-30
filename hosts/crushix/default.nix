@@ -44,6 +44,8 @@
     pkgs.piper
     pkgs.libratbag
     pkgs.intel-gpu-tools
+    vscode
+    nodejs
   ];
 
   services.ratbagd.enable = true;
