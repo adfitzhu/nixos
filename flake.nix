@@ -8,9 +8,10 @@
     unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
     aula-f75.url = "github:daschinmoy21/aula-f75-linux";
+    zennotes.url = "github:ZenNotes/zennotes";
   };
 
-  outputs = { self, nixpkgs, home-manager, nix-flatpak, unstable, aula-f75, ... }:
+  outputs = { self, nixpkgs, home-manager, nix-flatpak, unstable, aula-f75, zennotes, ... }:
     let
   # Discover hosts by listing the `hosts/` directory. Each directory
   # under `hosts/` is treated as a host name with a `default.nix` file.
@@ -32,7 +33,10 @@
         # Make `unstablePkgs` available to imported modules as the
         # `unstable` argument via `specialArgs`. Module functions can
         # accept `unstable` in their argument set and use it directly.
-        specialArgs = { unstable = unstablePkgs; };
+        specialArgs = {
+          unstable = unstablePkgs;
+          inherit zennotes;
+        };
         modules = [
           # Ensure Home Manager's NixOS module is available first so its
           # option declarations are registered before host modules run.

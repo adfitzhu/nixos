@@ -1,4 +1,4 @@
-{ config, pkgs, lib, unstable, ... }:
+{ config, pkgs, lib, unstable, zennotes, ... }:
 {
   imports = [
     ../../bundles/desktop.nix
@@ -53,6 +53,9 @@
     pkgs.libratbag
     pkgs.android-tools
     pkgs.thunderbird
+    unstable.opencode
+    unstable.opencode-desktop
+    zennotes.packages.${pkgs.system}.zennotes-desktop
     nodejs
      ];
 
