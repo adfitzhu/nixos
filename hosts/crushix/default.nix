@@ -35,7 +35,7 @@
   };
 
   environment.systemPackages = with pkgs; [
-    unstable.orca-slicer
+    #unstable.orca-slicer
     pkgs.high-tide
     #pkgs.pandora-launcher
     pkgs.clonehero
