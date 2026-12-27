@@ -34,6 +34,13 @@
     options = [ "_netdev" "nofail" "soft" "timeo=5" "retrans=2" "actimeo=1" "x-systemd.automount" "x-systemd.idle-timeout=600" ];
   };
 
+  # Keep game data in its own Btrfs subvolume, independent of root snapshots.
+  fileSystems."/Games" = {
+    device = config.fileSystems."/".device;
+    fsType = "btrfs";
+    options = [ "defaults" "compress=zstd" "subvol=@/Games" "nofail" ];
+  };
+
   environment.systemPackages = with pkgs; [
     #unstable.orca-slicer
     pkgs.high-tide
@@ -105,6 +112,7 @@
 
   systemd.tmpfiles.rules = [
     "d /var/lib/btrbk/.ssh 0700 btrbk btrbk -"
+    "d /Games 0755 eli eli -"
   ];
 
   security.sudo.extraRules = [
