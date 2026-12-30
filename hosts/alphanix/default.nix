@@ -9,6 +9,7 @@
     ../../bundles/gaming.nix
     ../../bundles/musicprod.nix
     ../../bundles/localAI.nix
+    ../../bundles/spleeter.nix
     ../../users/adam/user.nix
     ../../users/guest/user.nix
   ];
