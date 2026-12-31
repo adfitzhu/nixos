@@ -1,9 +1,110 @@
-{ config, pkgs, lib, unstable, ... }:
+{ config, pkgs, lib, unstable, hermesGuest, hermes-agent, ... }:
 
+let
+  # Reuse the pinned Tailscale source and vendor closure. tsnet is a separate
+  # tailnet node and listens only on the explicit preview ports, unlike a
+  # userspace tailscaled instance that can forward other host loopback ports.
+  hermesPreviewSource = pkgs.writeText "hermes-preview-main.go" ''
+    package main
+
+    import (
+      "context"
+      "fmt"
+      "log"
+      "net"
+      "net/http"
+      "net/http/httputil"
+      "net/url"
+      "time"
+
+      "tailscale.com/tsnet"
+    )
+
+    func newPreviewProxy(port int) *httputil.ReverseProxy {
+      target := &url.URL{Scheme: "http", Host: fmt.Sprintf("10.77.0.2:%d", port)}
+      dialer := &net.Dialer{Timeout: 10 * time.Second, LocalAddr: &net.TCPAddr{IP: net.ParseIP("10.77.0.1")}}
+      return &httputil.ReverseProxy{
+        Rewrite: func(req *httputil.ProxyRequest) {
+          req.SetURL(target)
+          req.Out.Host = req.In.Host
+          req.SetXForwarded()
+        },
+        Transport: &http.Transport{DialContext: dialer.DialContext},
+      }
+    }
+
+    func main() {
+      node := &tsnet.Server{Hostname: "hermes-preview", Dir: "/var/lib/hermes-preview"}
+      defer node.Close()
+      status, err := node.Up(context.Background())
+      if err != nil { log.Fatal(err) }
+      log.Printf("preview node: %s", status.Self.DNSName)
+
+      for port := 3000; port <= 3010; port++ {
+        publicPort := port
+        if port == 3000 { publicPort = 443 }
+        listener, err := node.ListenTLS("tcp", fmt.Sprintf(":%d", publicPort))
+        if err != nil { log.Fatal(err) }
+
+        server := &http.Server{Handler: newPreviewProxy(port), ReadHeaderTimeout: 10 * time.Second}
+        log.Printf("tailnet HTTPS :%d -> guest 10.77.0.2:%d", publicPort, port)
+        go func() { log.Fatal(server.Serve(listener)) }()
+      }
+      select {}
+    }
+  '';
+  hermesPreviewTest = pkgs.writeText "hermes-preview-main-test.go" ''
+    package main
+
+    import (
+      "crypto/tls"
+      "io"
+      "net/http"
+      "net/http/httptest"
+      "strings"
+      "testing"
+    )
+
+    type roundTripFunc func(*http.Request) (*http.Response, error)
+    func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+    func TestPreviewProxy(t *testing.T) {
+      proxy := newPreviewProxy(3004)
+      proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+        if r.URL.String() != "http://10.77.0.2:3004/assets/app.js?x=1" { t.Errorf("target: %s", r.URL) }
+        if r.Host != "preview.example:3004" { t.Errorf("host: %s", r.Host) }
+        if r.Header.Get("X-Forwarded-Proto") != "https" { t.Errorf("forwarded proto: %s", r.Header.Get("X-Forwarded-Proto")) }
+        if r.Header.Get("X-Forwarded-Host") != "preview.example:3004" { t.Errorf("forwarded host: %s", r.Header.Get("X-Forwarded-Host")) }
+        if strings.Contains(r.Header.Get("X-Forwarded-For"), "spoofed") { t.Error("forwarded client address was trusted") }
+        return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok"))}, nil
+      })
+      req := httptest.NewRequest("GET", "https://preview.example:3004/assets/app.js?x=1", nil)
+      req.TLS = &tls.ConnectionState{}
+      req.Header.Set("X-Forwarded-For", "spoofed")
+      w := httptest.NewRecorder()
+      proxy.ServeHTTP(w, req)
+      if w.Code != 200 || w.Body.String() != "ok" { t.Fatalf("response: %d %q", w.Code, w.Body.String()) }
+    }
+  '';
+  hermesPreview = pkgs.tailscale.overrideAttrs (old: {
+    pname = "hermes-preview";
+    outputs = [ "out" ];
+    subPackages = [ "cmd/hermes-preview" ];
+    postPatch = (old.postPatch or "") + ''
+      mkdir -p cmd/hermes-preview
+      cp ${hermesPreviewSource} cmd/hermes-preview/main.go
+      cp ${hermesPreviewTest} cmd/hermes-preview/main_test.go
+    '';
+    doCheck = true;
+    preCheck = "";
+    postInstall = "";
+  });
+in
 {
   # Host-specific settings for alphanix
 
   imports = [
+    ./hermes-network.nix
     ../../bundles/desktop.nix
     ../../bundles/server.nix
     ../../bundles/gaming.nix
@@ -26,6 +127,12 @@
     };
     defaultGateway = "192.168.1.1";
     nameservers = [ "192.168.1.10" "192.168.1.1" ];
+  };
+  # NetworkManager has no connectivity-check URI by default here, leaving the
+  # desktop applet with a stale/limited status despite working internet access.
+  networking.networkmanager.settings.connectivity = {
+    uri = "http://connectivity-check.ubuntu.com/";
+    response = "";
   };
 
   # Additional filesystem mounts
@@ -59,7 +166,78 @@
     options = [ "defaults" "compress=zstd" "subvol=vol" ];
   };
 
+  # Use the independently evaluated guest: the flake option looks up the VM
+  # instance name (hermes), not the standalone output name (hermes-vm).
+  microvm = {
+    stateDir = "/vol/microvms";
+    vms.hermes.evaluatedConfig = hermesGuest;
+  };
+  systemd.services = {
+    "install-microvm-hermes".unitConfig.RequiresMountsFor = [ "/vol" ];
+    "microvm@hermes" = {
+      unitConfig.RequiresMountsFor = [ "/vol" ];
+      # The upstream template defaults to always; override only this guest.
+      serviceConfig.Restart = "on-failure";
+      # Newly created VM disks contain agent state and the LiteLLM key.
+      serviceConfig.UMask = "0077";
+    };
+
+    # SSH owns only the host loopback listener. Starting the tunnel does not
+    # establish that the guest webapp is ready or that remote access is safe.
+    hermes-web-tunnel = {
+      description = "Local SSH tunnel to the Hermes webapp";
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" "microvm@hermes.service" ];
+      unitConfig = {
+        RequiresMountsFor = [ "/home/adam/.ssh" ];
+        StartLimitIntervalSec = 0;
+      };
+      serviceConfig = {
+        User = "adam";
+        Restart = "always";
+        RestartSec = 10;
+        ExecStart = lib.concatStringsSep " " [
+          "${pkgs.openssh}/bin/ssh"
+          "-F /dev/null -4 -N -T"
+          "-b 10.77.0.1"
+          "-i /home/adam/.ssh/hermes_vm"
+          "-o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes"
+          "-o StrictHostKeyChecking=yes"
+          "-o UserKnownHostsFile=/home/adam/.ssh/known_hosts"
+          "-o GlobalKnownHostsFile=/dev/null"
+          "-o ExitOnForwardFailure=yes"
+          "-o ConnectTimeout=10 -o ConnectionAttempts=1"
+          "-o ServerAliveInterval=15 -o ServerAliveCountMax=3"
+          "-L 127.0.0.1:19120:127.0.0.1:9120"
+          "hermes@10.77.0.2"
+        ];
+      };
+    };
+
+    # This node exposes only the guest preview ports, not a host listener or
+    # the Hermes Webapp origin. Authorization is governed by tailnet policy.
+    hermes-preview = {
+      description = "Tailnet-only HTTPS previews for the Hermes VM";
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+      serviceConfig = {
+        DynamicUser = true;
+        StateDirectory = "hermes-preview";
+        StateDirectoryMode = "0700";
+        ExecStart = "${hermesPreview}/bin/hermes-preview";
+        Restart = "on-failure";
+        RestartSec = 10;
+        NoNewPrivileges = true;
+      };
+    };
+  };
+
   environment.systemPackages = with pkgs; [ 
+    hermes-agent.packages.${pkgs.system}.desktop
+    unstable.opencode
+    unstable.opencode-desktop
     pkgs.qpwgraph
     pkgs.orca-slicer 
     pkgs.clonehero 
