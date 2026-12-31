@@ -42,6 +42,8 @@
   };
 
   environment.systemPackages = with pkgs; [
+    # Provide the Adwaita icon theme requested by Discover and GTK components.
+    adwaita-icon-theme
     #unstable.orca-slicer
     pkgs.high-tide
     #pkgs.pandora-launcher
