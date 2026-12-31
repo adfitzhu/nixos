@@ -59,8 +59,14 @@ let
     value = {
       description = "TAP-only proxy to alphanix ${service.name}";
       wantedBy = [ "multi-user.target" ];
-      requires = [ "microvm@hermes.service" ];
-      after = [ "microvm@hermes.service" ];
+      # Socket default dependencies order it before sockets.target, but the VM
+      # starts after network.target (and therefore after sockets.target).
+      unitConfig.DefaultDependencies = false;
+      conflicts = [ "shutdown.target" ];
+      before = [ "shutdown.target" ];
+      requires = [ "microvm@hermes.service" "hermes-tap-address.service" ];
+      after = [ "microvm@hermes.service" "hermes-tap-address.service" ];
+      partOf = [ "microvm@hermes.service" ];
       listenStreams = [ "${host}:${service.listenPort}" ];
       socketConfig.BindToDevice = tap;
     };
@@ -103,8 +109,8 @@ in
     hermes-tap-address = {
       description = "Configure the Hermes microVM TAP";
       wantedBy = [ "multi-user.target" ];
-      requires = [ "firewall.service" ];
-      after = [ "firewall.service" ];
+      requires = [ "firewall.service" "microvm-tap-interfaces@hermes.service" ];
+      after = [ "firewall.service" "microvm-tap-interfaces@hermes.service" ];
       path = [ pkgs.iproute2 pkgs.procps ];
       serviceConfig.Type = "oneshot";
       script = ''
