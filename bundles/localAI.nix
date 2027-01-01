@@ -39,7 +39,7 @@ model_list:
 
   - model_name: cloud-strong
     litellm_params:
-      model: openrouter/moonshotai/kimi-k3.1-pro
+      model: anthropic/claude-sonnet-5.6
       api_key: os.environ/OPENROUTER_API_KEY
       timeout: 180
       extra_body:
